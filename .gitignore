@@ -1,0 +1,8 @@
+/target
+
+# Laufzeitdateien neben der .exe (enthalten u. a. das Discord-Token)
+config.toml
+discord_token.json
+last_boot.txt
+hotkeys.new.exe
+hotkeys.old.exe

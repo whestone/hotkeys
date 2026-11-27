@@ -1,0 +1,40 @@
+# Hotkeys – Beispielkonfiguration (wird beim ersten Start angelegt)
+# Am bequemsten alles in der App bearbeiten.
+
+[[hotkey]]
+name = "Editor"
+keys = "ctrl+alt+n"
+action = "run"
+program = "notepad.exe"
+
+[[hotkey]]
+name = "Rust-Webseite"
+keys = "ctrl+alt+b"
+action = "open"
+target = "https://www.rust-lang.org"
+
+[[hotkey]]
+name = "Discord-Channel anzeigen"
+enabled = false
+keys = "ctrl+alt+d"
+action = "discord_open"
+guild_id = ""
+channel_id = ""
+
+[[hotkey]]
+name = "Voice joinen"
+enabled = false
+keys = "ctrl+alt+v"
+action = "discord_voice"
+channel_id = ""
+
+[[hotkey]]
+name = "Voice verlassen"
+enabled = false
+keys = "ctrl+alt+l"
+action = "discord_leave"
+
+[discord]
+client_id = ""
+client_secret = ""
+redirect_uri = "http://localhost"
