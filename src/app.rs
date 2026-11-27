@@ -442,6 +442,148 @@ impl FieldEnv<'_> {
     }
 }
 
+fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()), m(a.a(), b.a()))
+}
+
+/// Nähert einen gespeicherten Wert pro Bild exponentiell an `target` an (ease-out,
+/// unabhängig von der Bildrate). `speed`: höher = schneller.
+fn smooth_to(ctx: &egui::Context, id: Id, target: f32, speed: f32) -> f32 {
+    let dt = ctx.input(|i| i.stable_dt).min(0.05);
+    let cur: f32 = ctx.data(|d| d.get_temp(id)).unwrap_or(target);
+    let mut next = cur + (target - cur) * (1.0 - (-speed * dt).exp());
+    if (target - next).abs() < 0.3 {
+        next = target;
+    } else {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(id, next));
+    next
+}
+
+/// Auswahlfeld, das eine große, durchsuchbare Liste als Dialog öffnet
+/// (statt eines kleinen Dropdowns, das am Fensterrand zusammengestaucht wird).
+/// `items`: (ID, Anzeigetext); `None` = wird noch geladen (`load` fordert nach).
+fn search_picker(
+    ui: &mut egui::Ui,
+    id: Id,
+    title: &str,
+    current: &str,
+    items: Option<Vec<(String, String)>>,
+    selected: &str,
+    empty: &str,
+    load: impl Fn(),
+) -> Option<String> {
+    let open_id = id.with("open");
+    let query_id = id.with("query");
+    let ctx = ui.ctx().clone();
+    let mut open: bool = ctx.data(|d| d.get_temp(open_id)).unwrap_or(false);
+
+    let btn = egui::Button::new(RichText::new(current).color(TEXT))
+        .shortcut_text(dim("▾"))
+        .fill(INPUT)
+        .min_size(vec2(300.0, 30.0));
+    if ui.add(btn).clicked() {
+        open = true;
+        ctx.data_mut(|d| d.insert_temp(query_id, String::new()));
+    }
+
+    // Ein-/Ausblenden: Dialog gleitet leicht nach oben und blendet auf
+    let t = ctx.animate_bool_with_time(id.with("anim"), open, 0.16);
+    let mut picked = None;
+    if open || t > 0.0 {
+        if items.is_none() {
+            load();
+        }
+        let ease = 1.0 - (1.0 - t).powi(3);
+        let mut query: String = ctx.data(|d| d.get_temp(query_id)).unwrap_or_default();
+        let modal = egui::Modal::new(id.with("modal"))
+            .backdrop_color(Color32::from_black_alpha((150.0 * ease) as u8))
+            .frame(
+                egui::Frame::default()
+                    .fill(SURFACE)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .corner_radius(14)
+                    .inner_margin(egui::Margin::same(16))
+                    .shadow(egui::epaint::Shadow { offset: [0, 10], blur: 32, spread: 0, color: Color32::from_black_alpha(110) }),
+            )
+            .show(&ctx, |ui| {
+                ui.set_opacity(ease);
+                ui.add_space((1.0 - ease) * 14.0);
+                ui.set_width(400.0);
+                ui.label(RichText::new(title).family(semibold()).size(16.0).color(TEXT));
+                ui.add_space(10.0);
+                let search = ui.add(input(&mut query).hint_text("🔍  Suchen …").desired_width(f32::INFINITY));
+                if !search.has_focus() && open && t < 1.0 {
+                    search.request_focus();
+                }
+                ui.add_space(8.0);
+                let q = query.to_lowercase();
+                let max_h = (ctx.screen_rect().height() * 0.62 - 120.0).clamp(150.0, 440.0);
+                egui::ScrollArea::vertical().max_height(max_h).auto_shrink([false, true]).show(ui, |ui| {
+                    ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        match &items {
+                            None => {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(dim("Lade aus Discord …"));
+                                });
+                            }
+                            Some(list) => {
+                                let mut first = None;
+                                for (iid, label) in list.iter().filter(|(_, l)| q.is_empty() || l.to_lowercase().contains(&q)) {
+                                    first.get_or_insert(iid);
+                                    let sel = iid == selected;
+                                    let row = egui::Button::new(RichText::new(label).size(14.0).color(TEXT))
+                                        .fill(if sel { ACCENT.gamma_multiply(0.35) } else { Color32::TRANSPARENT })
+                                        .stroke(Stroke::NONE)
+                                        .corner_radius(8)
+                                        .min_size(vec2(0.0, 32.0));
+                                    let r = ui.add(row);
+                                    if sel && t < 1.0 {
+                                        r.scroll_to_me(Some(egui::Align::Center));
+                                    }
+                                    if r.clicked() {
+                                        picked = Some(iid.clone());
+                                    }
+                                }
+                                match first {
+                                    None if list.is_empty() => {
+                                        ui.label(dim(empty));
+                                    }
+                                    None => {
+                                        ui.label(dim("Kein Treffer."));
+                                    }
+                                    Some(f) if search.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) => {
+                                        picked = Some(f.clone());
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.label(dim("Enter = ersten Treffer · Esc = schließen").size(11.5));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Abbrechen").clicked() {
+                            open = false;
+                        }
+                    });
+                });
+            });
+        if modal.should_close() || picked.is_some() {
+            open = false;
+        }
+        ctx.data_mut(|d| d.insert_temp(query_id, query));
+    }
+    ctx.data_mut(|d| d.insert_temp(open_id, open));
+    picked
+}
+
 /// Discord: Server und Channel per Name auswählen.
 fn discord_fields(ui: &mut egui::Ui, a: &mut ActionData, salt: Id, env: &FieldEnv, voice: bool) {
     if !env.dc_ready {
@@ -470,24 +612,13 @@ fn discord_fields(ui: &mut egui::Ui, a: &mut ActionData, salt: Id, env: &FieldEn
         } else {
             "Server wählen …".into()
         };
-        egui::ComboBox::from_id_salt(salt.with("guild")).width(300.0).selected_text(text).height(400.0).show_ui(ui, |ui| {
-            match &env.dc.guilds {
-                Some(gs) if gs.is_empty() => {
-                    ui.label(dim("Keine Server gefunden."));
-                }
-                Some(gs) => {
-                    for g in gs {
-                        if ui.selectable_label(g.id == a.guild_id, &g.name).clicked() {
-                            pick_guild = Some(g.clone());
-                        }
-                    }
-                }
-                None => {
-                    ui.label(dim("Lade Server aus Discord …"));
-                    env.request("guilds", || Job::DiscordGuilds);
-                }
-            }
+        let items = env.dc.guilds.as_ref().map(|gs| gs.iter().map(|g| (g.id.clone(), g.name.clone())).collect());
+        let picked = search_picker(ui, salt.with("guild"), "Server wählen", &text, items, &a.guild_id, "Keine Server gefunden.", || {
+            env.request("guilds", || Job::DiscordGuilds)
         });
+        if let Some(id) = picked {
+            pick_guild = env.dc.guilds.iter().flatten().find(|g| g.id == id).cloned();
+        }
         if let Some(e) = &env.dc.error {
             ui.label(RichText::new("⚠").color(ERR)).on_hover_text(e);
             if ui.small_button("Erneut laden").clicked() {
@@ -517,29 +648,22 @@ fn discord_fields(ui: &mut egui::Ui, a: &mut ActionData, salt: Id, env: &FieldEn
         } else {
             "Channel wählen …".into()
         };
-        egui::ComboBox::from_id_salt(salt.with("channel")).width(300.0).selected_text(text).height(400.0).show_ui(ui, |ui| {
-            match env.dc.channels.get(&a.guild_id) {
-                Some(cs) => {
-                    let is_voice = |k: i64| k == 2 || k == 13;
-                    let mut any = false;
-                    for c in cs.iter().filter(|c| !voice || is_voice(c.kind)) {
-                        any = true;
-                        let label = format!("{}  {}", if is_voice(c.kind) { "◉" } else { "#" }, c.name);
-                        if ui.selectable_label(c.id == a.channel_id, label).clicked() {
-                            pick_channel = Some(c.clone());
-                        }
-                    }
-                    if !any {
-                        ui.label(dim("Keine passenden Channels."));
-                    }
-                }
-                None => {
-                    ui.label(dim("Lade Channels …"));
-                    let gid = a.guild_id.clone();
-                    env.request(&gid.clone(), || Job::DiscordChannels(gid));
-                }
-            }
+        let is_voice = |k: i64| k == 2 || k == 13;
+        let channels = env.dc.channels.get(&a.guild_id);
+        let items = channels.map(|cs| {
+            cs.iter()
+                .filter(|c| !voice || is_voice(c.kind))
+                .map(|c| (c.id.clone(), format!("{}  {}", if is_voice(c.kind) { "◉" } else { "#" }, c.name)))
+                .collect()
         });
+        let title = if voice { "Voice-Channel wählen" } else { "Channel wählen" };
+        let gid = a.guild_id.clone();
+        let picked = search_picker(ui, salt.with("channel"), title, &text, items, &a.channel_id, "Keine passenden Channels.", || {
+            env.request(&gid.clone(), || Job::DiscordChannels(gid.clone()))
+        });
+        if let Some(id) = picked {
+            pick_channel = channels.and_then(|cs| cs.iter().find(|c| c.id == id)).cloned();
+        }
     });
     ui.end_row();
     if let Some(c) = pick_channel {
@@ -1393,20 +1517,49 @@ impl HotkeyApp {
                     egui::Frame::default().fill(INPUT).corner_radius(10).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
                         ui.horizontal(|ui| {
-                            for (tab, label) in [
+                            // Markierung wird hinter die Buttons gemalt, sobald ihre Position bekannt ist
+                            let ctx = ui.ctx().clone();
+                            let ctx = &ctx;
+                            let pill = ui.painter().add(egui::Shape::Noop);
+                            let mut sel_rect = None;
+                            for (i, (tab, label)) in [
                                 (Tab::Shortcuts, "Automationen".to_string()),
                                 (Tab::Discord, "Discord".into()),
                                 (Tab::Settings, "Einstellungen".into()),
                                 (Tab::Log, log_label),
-                            ] {
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            {
                                 let sel = self.tab == tab;
-                                let btn = egui::Button::new(RichText::new(label).color(if sel { TEXT } else { TEXT_DIM }))
-                                    .fill(if sel { SURFACE_HI } else { Color32::TRANSPARENT })
+                                let k = ctx.animate_bool_with_time(Id::new(("tab_text", i)), sel, 0.2);
+                                let color = lerp_color(TEXT_DIM, TEXT, k);
+                                let btn = egui::Button::new(RichText::new(label).color(color))
+                                    .fill(Color32::TRANSPARENT)
                                     .stroke(Stroke::NONE)
                                     .corner_radius(8);
-                                if ui.add(btn).clicked() {
+                                let hover_bg = ui.painter().add(egui::Shape::Noop);
+                                let r = ui.add(btn);
+                                let h = ctx.animate_bool_with_time(Id::new(("tab_hover", i)), r.hovered() && !sel, 0.12);
+                                if h > 0.0 {
+                                    ui.painter().set(hover_bg, egui::Shape::rect_filled(r.rect, 8.0, SURFACE_HI.gamma_multiply(0.45 * h)));
+                                }
+                                if sel {
+                                    sel_rect = Some(r.rect);
+                                }
+                                if r.clicked() {
                                     self.tab = tab;
                                 }
+                            }
+                            if let Some(t) = sel_rect {
+                                // Gleitet mit Ausklang (ease-out) zum gewählten Tab; die vorauslaufende
+                                // Kante ist etwas schneller, dadurch wirkt es leicht elastisch.
+                                let moving_left = ctx.data(|d| d.get_temp::<f32>(Id::new("tab_pill_l"))).is_some_and(|l| l > t.left());
+                                let (sl, sr) = if moving_left { (24.0, 14.0) } else { (14.0, 24.0) };
+                                let l = smooth_to(ctx, Id::new("tab_pill_l"), t.left(), sl);
+                                let r = smooth_to(ctx, Id::new("tab_pill_r"), t.right(), sr);
+                                let rect = Rect::from_x_y_ranges(l..=r.max(l + 8.0), t.y_range());
+                                ui.painter().set(pill, egui::Shape::rect_filled(rect, 8.0, SURFACE_HI));
                             }
                         });
                     });
